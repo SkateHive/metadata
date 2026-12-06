@@ -190,6 +190,11 @@ function lugares() {
 const CHAVE = () => 'mdsh:' + est.conta;
 const salvo = () => { try { return JSON.parse(localStorage.getItem(CHAVE()) || '{}'); } catch { return {}; } };
 const gravar = (s) => { try { localStorage.setItem(CHAVE(), JSON.stringify(s)); } catch {} };
+// images.hive.blog aceita 300 uploads por conta a cada 7 dias. O servidor não informa o saldo; contamos os nossos.
+const COTA = 300, SEMANA = 7 * 864e5;
+const cotaUsada = () => { try { return JSON.parse(localStorage.getItem('cota:' + est.conta) || '[]').filter((t) => Date.now() - t < SEMANA); } catch { return []; } };
+const diasAteLiberar = () => { const u = cotaUsada(); return u.length ? Math.max(1, Math.ceil((Math.min(...u) + SEMANA - Date.now()) / 864e5)) : 7; };
+const cotaMais = () => { try { localStorage.setItem('cota:' + est.conta, JSON.stringify([...cotaUsada(), Date.now()])); } catch {} };
 
 function alvoDaTroca(img, ignorarFora) {
   if (!img || img.estado !== 'exposta' || (!ignorarFora && est.fora.has(img.url))) return false;
@@ -199,14 +204,19 @@ function plano() {
   const s = salvo();
   return est.posts
     .map((p) => ({ ...p, trocas: [...new Set(p.urls.map(semProxy))].filter((u) => alvoDaTroca(est.imagens.get(u))) }))
-    .filter((p) => p.trocas.length && !s.editados?.[p.permlink]);
+    .filter((p) => p.trocas.length && !s.editados?.[p.permlink])
+    .sort((a, b) => temGps(b) - temGps(a)); // posts com GPS primeiro: se a cota acabar, o pior já foi
 }
+const temGps = (p) => (p.trocas.some((u) => est.imagens.get(u)?.info.gps) ? 1 : 0);
 function atualizarPlano() {
   const pl = plano(), fotos = new Set(pl.flatMap((p) => p.trocas)).size;
   $('#plano-resumo').textContent = T('planoResumo', { f: fotos, p: pl.length });
   $('#ir').disabled = !pl.length || !keychainOk() || !est.dono;
   $('#ir').textContent = T(salvo().n ? 'continuar' : 'ir');
   $('#sem-keychain').hidden = keychainOk();
+  $('#cota').textContent = pl.length ? T('cota', { r: Math.max(0, COTA - cotaUsada().length), c: COTA }) : '';
+  $('#cripto').hidden = $('#cripto-dica').hidden = !pl.length || !est.dono;
+  $('#cripto').disabled = !keychainOk() || est.rodando;
 }
 
 async function subir(bytes, nome) {
@@ -216,7 +226,9 @@ async function subir(bytes, nome) {
   const fd = new FormData(); fd.append('file', new Blob([bytes]), nome);
   const up = await fetch(`https://images.hive.blog/${est.conta}/${r.result}`, { method: 'POST', body: fd });
   const j = await up.json().catch(() => ({}));
+  if (up.status === 429 || /qouta|quota/i.test(JSON.stringify(j))) throw new Error('COTA');
   if (!up.ok || !j.url) throw new Error('upload: ' + (j.error?.message || j.error?.name || up.status));
+  cotaMais();
   return j.url;
 }
 
@@ -243,7 +255,8 @@ async function executar() {
         const b = await baixar(u), img = est.imagens.get(u);
         const r = reescrever(b, img.info, est.modo);
         st(T('assinando', { i, t: pl.length }));
-        s.mapa[u] = await comCalma(() => subir(r.bytes, `skatehive.${tipo(r.bytes)}`), st);
+        const nome = `skatehive.${tipo(r.bytes)}`;
+        s.mapa[u] = await comCalma(() => subir(r.bytes, nome), st);
         gravar(s);
         await dormir(4000);
       }
@@ -261,6 +274,7 @@ async function executar() {
       s.editados[p.permlink] = Date.now(); s.n++; gravar(s);
       log(`✅ <a target="_blank" rel="noopener" href="https://skatehive.app/post/@${est.conta}/${esc(p.permlink)}">${esc(p.titulo || T('comentario'))}</a> · ${n} ${T('links')}`);
     } catch (e) {
+      if (e.message === 'COTA') { log(`⏳ ${esc(T('cotaAcabou', { d: diasAteLiberar() }))}`, 'amarelo'); break; }
       log(`❌ ${esc(p.titulo || p.permlink)}: ${esc(e.message)}`, 'vermelho');
       if (/recus|cancel|denied|user/i.test(e.message)) break;
     }
@@ -270,6 +284,46 @@ async function executar() {
   const resta = plano().length;
   st(resta ? T('pausado', { n: resta }) : T('pronto'));
   if (!resta) mostrar('fim'); else { $('#ir').disabled = false; $('#ir').textContent = T('continuar'); }
+  $('#fim-n').textContent = salvo().n || 0;
+}
+
+// ---------- 3b. plano B: cifrar o texto do que sobrou ----------
+async function criptografar() {
+  const pl = plano();
+  if (!pl.length || !confirm(T('criptoConfirma', { n: pl.length }))) return;
+  est.parar = false; est.rodando = true;
+  $('#ir').disabled = $('#cripto').disabled = true; $('#pausar').hidden = false;
+  mostrar('rodando');
+  const s = salvo(); s.editados ||= {}; s.cifrados ||= {}; s.n ||= 0;
+  const log = (t, cls = '') => { const li = document.createElement('li'); li.className = cls; li.innerHTML = t; $('#log').prepend(li); };
+  const st = (t) => ($('#run-status').textContent = t);
+  let i = 0;
+  for (const p of pl) {
+    if (est.parar) break;
+    i++; st(T('criptografando', { i, t: pl.length })); $('#barra').style.width = Math.round((i / pl.length) * 100) + '%';
+    try {
+      const atual = await comCalma(() => rpc('condenser_api.get_content', [est.conta, p.permlink]), st);
+      let meta = {}; try { meta = JSON.parse(atual.json_metadata || '{}'); } catch {}
+      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = {}; } }
+      if (meta.encrypted) { s.editados[p.permlink] = Date.now(); gravar(s); continue; }
+      // Memo cifrado para a própria conta: só quem tem a memo key de @conta decifra (Keychain: requestVerifyKey).
+      const enc = await kc('requestEncodeMessage', est.conta, est.conta, '#' + JSON.stringify({ title: atual.title, body: atual.body }), 'Memo');
+      const novoMeta = { app: 'metadata.skatehive.app', encrypted: 'memo-self', format: 'markdown', tags: Array.isArray(meta.tags) ? meta.tags.slice(0, 5) : undefined };
+      await comCalma(() => kc('requestBroadcast', est.conta, [['comment', {
+        parent_author: atual.parent_author, parent_permlink: atual.parent_permlink, author: est.conta, permlink: p.permlink,
+        title: atual.parent_author ? '' : 'Private post', body: T('criptoCorpo') + '\n\n' + enc.result, json_metadata: JSON.stringify(novoMeta),
+      }]], 'Posting'), st);
+      s.editados[p.permlink] = s.cifrados[p.permlink] = Date.now(); s.n++; gravar(s);
+      log(`🔒 ${esc(p.titulo || T('comentario'))}`);
+    } catch (e) {
+      log(`❌ ${esc(p.titulo || p.permlink)}: ${esc(e.message)}`, 'vermelho');
+      if (/recus|cancel|denied|user/i.test(e.message)) break;
+    }
+  }
+  est.rodando = false; $('#pausar').hidden = true; $('#pausar').disabled = false;
+  const resta = plano().length;
+  st(resta ? T('pausado', { n: resta }) : T('pronto'));
+  if (!resta) mostrar('fim'); else { $('#ir').disabled = false; atualizarPlano(); }
   $('#fim-n').textContent = salvo().n || 0;
 }
 
@@ -302,6 +356,7 @@ window.addEventListener('DOMContentLoaded', () => {
   for (const r of document.querySelectorAll('input[name=modo]')) r.onchange = () => { est.modo = r.value; atualizarPlano(); };
   for (const r of document.querySelectorAll('input[name=escopo]')) r.onchange = () => { est.escopo = r.value; atualizarPlano(); };
   $('#ir').onclick = executar;
+  $('#cripto').onclick = criptografar;
   $('#provar').onclick = provar;
   window.addEventListener('beforeunload', (e) => { if (est.rodando) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('visibilitychange', async () => { if (est.rodando && document.visibilityState === 'visible') { try { await navigator.wakeLock?.request('screen'); } catch {} } });
