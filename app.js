@@ -1,0 +1,316 @@
+import { tipo, ler, reescrever, ehIsca } from './meta.js';
+import { T, idioma, setIdioma } from './i18n.js';
+
+const API = ['https://api.hive.blog', 'https://api.deathwing.me', 'https://techcoderx.com', 'https://api.openhive.network'];
+const DOAR_PARA = 'skatehive';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dormir = (ms) => new Promise((o) => setTimeout(o, ms));
+const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
+const MIDIA = /\.(jpe?g|png|webp|heic|gif|mp4|mov)(\?|$)/i;
+const HOST_MIDIA = /(images\.(hive|ecency)\.blog|images\.ecency\.com|files\.peakd\.com|ipfs\.skatehive\.app|pinata|\/ipfs\/|i\.ibb\.co|i\.imgur\.com|img\.inleo\.io|steemitimages\.com|b-cdn\.net)/i;
+
+const est = { conta: '', posts: [], imagens: new Map(), parar: false, rodando: false, modo: 'limpar', escopo: 'sensivel', dono: false, fora: new Set(), verTudo: false };
+const DEV = location.hostname === '127.0.0.1' && /[?&]dev\b/.test(location.search);
+
+// ---------- infra ----------
+async function rpc(method, params) {
+  let last;
+  for (const u of API) {
+    try {
+      const r = await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method, params, id: 1 }) });
+      const j = await r.json();
+      if ('result' in j) return j.result;
+      last = j.error?.message || 'rpc';
+    } catch (e) { last = e.message; }
+  }
+  throw new Error(last);
+}
+const kc = (fn, ...a) => new Promise((ok, no) => window.hive_keychain[fn](...a, (r) => (r && r.success ? ok(r) : no(new Error((r && (r.message || r.error)) || 'recusado')))));
+const LIMITE = /limit|429|quota|too many|rate/i;
+async function comCalma(fn, aviso) {
+  for (let n = 1; ; n++) {
+    try { return await fn(); } catch (e) {
+      if (!LIMITE.test(e.message) || n > 8 || est.parar) throw e;
+      for (let s = Math.min(60 * 2 ** (n - 1), 900); s > 0 && !est.parar; s--) { aviso?.(T('limite', { s, n })); await dormir(1000); }
+    }
+  }
+}
+// Bytes originais: direto (se o host manda CORS) ou pelo /api/raw (sem recomprimir). Nunca pelo proxy da Hive: ele apaga o GPS e esconderia o problema.
+async function baixar(url) {
+  const tentar = async (u) => { const r = await fetch(u, { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout(45000) }); if (!r.ok) throw new Error(r.status); return new Uint8Array(await r.arrayBuffer()); };
+  try { return await tentar(url); } catch { return await tentar('/api/raw?u=' + encodeURIComponent(url)); }
+}
+function semProxy(u) { // https://images.hive.blog/0x0/https://... -> https://...
+  const m = u.match(/^https:\/\/images\.(?:hive|ecency)\.blog\/(?:\d+x\d+|p)\/(https?:\/\/.+)$/);
+  return m ? m[1] : u;
+}
+
+// ---------- 1. conta ----------
+function keychainOk() { return !!window.hive_keychain; }
+async function entrar(e) {
+  e?.preventDefault();
+  const conta = $('#conta').value.trim().replace(/^@/, '').toLowerCase();
+  if (!/^[a-z][a-z0-9.-]{2,15}$/.test(conta)) return aviso(T('contaInvalida'));
+  const [a] = await rpc('condenser_api.get_accounts', [[conta]]).catch(() => []);
+  if (!a) return aviso(T('contaNaoExiste'));
+  est.conta = conta; est.dono = DEV; est.fora = new Set(); est.verTudo = false;
+  history.replaceState(null, '', '#@' + conta);
+  await escanear();
+}
+// Prova de dono: o Keychain assina uma frase com a Posting key e conferimos se a chave pública é da conta.
+// Sem isso, mostramos só os números — o app não pode virar ferramenta de doxxing de terceiros.
+async function provar() {
+  try {
+    const r = await kc('requestSignBuffer', est.conta, `metadata.skatehive.app · ${est.conta} · ${new Date().toISOString()}`, 'Posting');
+    const [a] = await rpc('condenser_api.get_accounts', [[est.conta]]);
+    const chaves = (a?.posting?.key_auths || []).map((k) => k[0]);
+    if (!r.publicKey || !chaves.includes(r.publicKey)) throw new Error(T('naoEhDono'));
+    est.dono = true; resumo();
+  } catch (e) { aviso(e.message); }
+}
+function aviso(msg) { $('#aviso').textContent = msg; $('#aviso').hidden = !msg; }
+
+// ---------- 2. escanear ----------
+async function escanear() {
+  aviso('');
+  mostrar('scan');
+  est.posts = []; est.imagens = new Map();
+  const prog = (t) => ($('#scan-status').textContent = t);
+  for (const sort of ['posts', 'comments']) {
+    let start = null;
+    for (;;) {
+      const p = { sort, account: est.conta, limit: 20, ...(start ? { start_author: start[0], start_permlink: start[1] } : {}) };
+      let res = await comCalma(() => rpc('bridge.get_account_posts', p), prog);
+      if (start) res = res.slice(1);
+      if (!res.length) break;
+      for (const post of res) {
+        if (post.author !== est.conta) continue;
+        const meta = post.json_metadata || {};
+        const urls = new Set((post.body.match(URL_RE) || []).map((u) => u.replace(/[.,;]+$/, '')).filter((u) => MIDIA.test(u) || HOST_MIDIA.test(u)));
+        for (const u of Array.isArray(meta.image) ? meta.image : []) if (typeof u === 'string' && u.startsWith('http')) urls.add(u);
+        if (!urls.size) continue;
+        est.posts.push({ permlink: post.permlink, titulo: post.title || '', criado: post.created, urls: [...urls] });
+        for (const u of urls) if (!est.imagens.has(semProxy(u))) est.imagens.set(semProxy(u), { url: semProxy(u), estado: 'fila', posts: 0 });
+        for (const u of new Set([...urls].map(semProxy))) est.imagens.get(u).posts++;
+      }
+      prog(T('lendoPosts', { n: est.posts.length }));
+      start = [res[res.length - 1].author, res[res.length - 1].permlink];
+    }
+  }
+  const lista = [...est.imagens.values()];
+  let feitos = 0;
+  const trabalhador = async () => {
+    for (let img; (img = lista.find((x) => x.estado === 'fila')); ) {
+      img.estado = 'lendo';
+      try {
+        const b = await baixar(img.url);
+        img.tipo = tipo(b);
+        if (['jpg', 'png', 'webp'].includes(img.tipo)) { img.info = await ler(b); img.estado = ehIsca(img.info.gps) ? 'isca' : img.info.sensivel ? 'exposta' : 'limpa'; }
+        else if (img.tipo === 'heic') { img.info = await ler(b); img.estado = img.info.sensivel ? 'naoEditavel' : 'limpa'; }
+        else img.estado = img.tipo === 'video' ? 'video' : 'outro';
+      } catch { img.estado = 'erro'; }
+      feitos++;
+      prog(T('lendoFotos', { n: feitos, t: lista.length }));
+      if (feitos % 10 === 0) resumo();
+    }
+  };
+  await Promise.all([1, 2, 3, 4].map(trabalhador));
+  resumo();
+  mostrar('resultado');
+}
+
+function contagem() {
+  const c = { total: 0, gps: 0, outro: 0, limpa: 0, video: 0, erro: 0, naoEditavel: 0, isca: 0 };
+  for (const i of est.imagens.values()) {
+    c.total++;
+    if (i.estado === 'exposta') i.info.gps ? c.gps++ : c.outro++;
+    else if (i.estado === 'limpa' || i.estado === 'outro' || i.estado === 'isca') c.limpa++;
+    if (i.estado === 'isca') c.isca++;
+    else if (i.estado === 'video') c.video++;
+    else if (i.estado === 'naoEditavel') c.naoEditavel++;
+    else if (i.estado === 'erro') c.erro++;
+  }
+  return c;
+}
+function resumo() {
+  const c = contagem();
+  $('#n-posts').textContent = est.posts.length;
+  $('#n-gps').textContent = c.gps;
+  $('#n-outro').textContent = c.outro;
+  $('#n-limpa').textContent = c.limpa;
+  $('#n-resto').textContent = c.video + c.erro + c.naoEditavel;
+  $('#veredito').innerHTML = c.gps
+    ? T('vereditoGps', { n: c.gps })
+    : c.outro ? T('vereditoOutro', { n: c.outro }) : T('vereditoLimpo');
+  if (c.isca) $('#veredito').innerHTML += ' <span class="mudo">' + T('iscasJa', { n: c.isca }) + '</span>';
+  $('#prova').hidden = est.dono || !(c.gps + c.outro);
+  for (const el of document.querySelectorAll('.so-dono')) el.hidden = !est.dono || (el.dataset.tela && !el.dataset.tela.split(' ').includes(est.tela));
+  if (!est.dono) { $('#galeria').innerHTML = ''; $('#lugares').innerHTML = ''; atualizarPlano(); return; }
+  lugares();
+  const expostas = [...est.imagens.values()].filter((i) => i.estado === 'exposta').sort((a, b) => !!b.info.gps - !!a.info.gps);
+  const LIM = est.verTudo ? 1e9 : 48;
+  $('#galeria').innerHTML = expostas.slice(0, LIM).map((i) => {
+    const f = i.info, chips = [
+      f.gps && `<span class="chip vermelho">📍 ${f.gps.map((x) => x.toFixed(3)).join(', ')}</span>`,
+      f.camera && `<span class="chip">📷 ${esc(f.camera)}</span>`,
+      f.data && `<span class="chip">🗓 ${esc(f.data)}</span>`,
+      f.serial && `<span class="chip vermelho">#️⃣ ${T('serial')}</span>`,
+      f.local && `<span class="chip vermelho">🏙 ${esc(f.local)}</span>`,
+      f.autor && `<span class="chip">👤 ${esc(f.autor)}</span>`,
+    ].filter(Boolean).join('');
+    const mapa = f.gps ? `<a class="mini" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=${f.gps[0]}&mlon=${f.gps[1]}#map=17/${f.gps[0]}/${f.gps[1]}">${T('verMapa')}</a>` : '';
+    const marcado = alvoDaTroca(i, true) && !est.fora.has(i.url);
+    return `<figure class="${marcado ? '' : 'desmarcada'}"><label class="marca-foto" title="${esc(T('incluir'))}"><input type="checkbox" data-url="${esc(i.url)}" ${marcado ? 'checked' : ''}></label><img loading="lazy" referrerpolicy="no-referrer" src="https://images.hive.blog/256x256/${esc(i.url)}" alt=""><figcaption>${chips}${mapa}</figcaption></figure>`;
+  }).join('') + (expostas.length > LIM ? `<button class="sec ver-tudo" id="ver-tudo">${T('verTudo', { n: expostas.length })}</button>` : '');
+  for (const cb of document.querySelectorAll('#galeria input[type=checkbox]')) cb.onchange = () => { cb.checked ? est.fora.delete(cb.dataset.url) : est.fora.add(cb.dataset.url); cb.closest('figure').classList.toggle('desmarcada', !cb.checked); atualizarPlano(); };
+  const vt = $('#ver-tudo'); if (vt) vt.onclick = () => { est.verTudo = true; resumo(); };
+  atualizarPlano();
+}
+
+// Onde as fotos se concentram: agrupa pontos a ~150 m. O ponto com mais fotos costuma ser casa, trabalho ou a pista de sempre.
+function lugares() {
+  const pts = [...est.imagens.values()].filter((i) => i.estado === 'exposta' && i.info.gps);
+  const grupos = [];
+  for (const i of pts) {
+    const [la, lo] = i.info.gps;
+    const g = grupos.find((g) => Math.abs(g.la - la) < 0.0015 && Math.abs(g.lo - lo) < 0.0015);
+    if (g) { g.n++; g.datas.push(i.info.data); } else grupos.push({ la, lo, n: 1, datas: [i.info.data] });
+  }
+  grupos.sort((a, b) => b.n - a.n);
+  if (!grupos.length) { $('#lugares').innerHTML = ''; return; }
+  const linha = (g, k) => {
+    const ds = g.datas.filter(Boolean).sort(), per = ds.length ? (ds[0] === ds[ds.length - 1] ? ds[0] : `${ds[0]} → ${ds[ds.length - 1]}`) : '';
+    return `<li class="${k === 0 && g.n > 2 ? 'quente' : ''}"><b>${g.n}</b> ${T(g.n > 1 ? 'fotosAqui' : 'fotoAqui')} <span class="mudo">${per}</span> <a target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=${g.la}&mlon=${g.lo}#map=17/${g.la}/${g.lo}">${T('verMapa')}</a></li>`;
+  };
+  $('#lugares').innerHTML = `<h3>${T('lugaresTitulo', { n: grupos.length })}</h3>${grupos[0].n > 2 ? `<p class="amarelo pequeno">${T('lugarQuente', { n: grupos[0].n })}</p>` : ''}<ol>${grupos.slice(0, 6).map(linha).join('')}</ol>`;
+}
+
+// ---------- 3. plano + execução ----------
+const CHAVE = () => 'mdsh:' + est.conta;
+const salvo = () => { try { return JSON.parse(localStorage.getItem(CHAVE()) || '{}'); } catch { return {}; } };
+const gravar = (s) => { try { localStorage.setItem(CHAVE(), JSON.stringify(s)); } catch {} };
+
+function alvoDaTroca(img, ignorarFora) {
+  if (!img || img.estado !== 'exposta' || (!ignorarFora && est.fora.has(img.url))) return false;
+  return est.escopo === 'tudo' || !!(img.info.gps || img.info.serial || img.info.local || img.info.autor);
+}
+function plano() {
+  const s = salvo();
+  return est.posts
+    .map((p) => ({ ...p, trocas: [...new Set(p.urls.map(semProxy))].filter((u) => alvoDaTroca(est.imagens.get(u))) }))
+    .filter((p) => p.trocas.length && !s.editados?.[p.permlink]);
+}
+function atualizarPlano() {
+  const pl = plano(), fotos = new Set(pl.flatMap((p) => p.trocas)).size;
+  $('#plano-resumo').textContent = T('planoResumo', { f: fotos, p: pl.length });
+  $('#ir').disabled = !pl.length || !keychainOk() || !est.dono;
+  $('#ir').textContent = T(salvo().n ? 'continuar' : 'ir');
+  $('#sem-keychain').hidden = keychainOk();
+}
+
+async function subir(bytes, nome) {
+  const pre = new TextEncoder().encode('ImageSigningChallenge');
+  const ch = new Uint8Array(pre.length + bytes.length); ch.set(pre); ch.set(bytes, pre.length);
+  const r = await kc('requestSignBuffer', est.conta, JSON.stringify({ type: 'Buffer', data: Array.from(ch) }), 'Posting');
+  const fd = new FormData(); fd.append('file', new Blob([bytes]), nome);
+  const up = await fetch(`https://images.hive.blog/${est.conta}/${r.result}`, { method: 'POST', body: fd });
+  const j = await up.json().catch(() => ({}));
+  if (!up.ok || !j.url) throw new Error('upload: ' + (j.error?.message || j.error?.name || up.status));
+  return j.url;
+}
+
+async function executar() {
+  est.parar = false; est.rodando = true;
+  let trava = null; try { trava = await navigator.wakeLock?.request('screen'); } catch {}
+  const t0 = Date.now();
+  $('#ir').disabled = true; $('#pausar').hidden = false;
+  mostrar('rodando');
+  const s = salvo(); s.mapa ||= {}; s.editados ||= {}; s.n ||= 0;
+  const pl = plano();
+  const log = (t, cls = '') => { const li = document.createElement('li'); li.className = cls; li.innerHTML = t; $('#log').prepend(li); };
+  const st = (t) => ($('#run-status').textContent = t);
+  let i = 0;
+  for (const p of pl) {
+    if (est.parar) break;
+    i++;
+    $('#barra').style.width = Math.round((i / pl.length) * 100) + '%';
+    if (i > 2) $('#eta').textContent = T('eta', { m: Math.max(1, Math.round((((Date.now() - t0) / (i - 1)) * (pl.length - i + 1)) / 60000)) });
+    try {
+      for (const u of p.trocas) {
+        if (s.mapa[u]) continue;
+        st(T('baixando', { i, t: pl.length }));
+        const b = await baixar(u), img = est.imagens.get(u);
+        const r = reescrever(b, img.info, est.modo);
+        st(T('assinando', { i, t: pl.length }));
+        s.mapa[u] = await comCalma(() => subir(r.bytes, `skatehive.${tipo(r.bytes)}`), st);
+        gravar(s);
+        await dormir(4000);
+      }
+      st(T('editando', { i, t: pl.length }));
+      const atual = await comCalma(() => rpc('condenser_api.get_content', [est.conta, p.permlink]), st);
+      let body = atual.body, meta = {}; try { meta = JSON.parse(atual.json_metadata || '{}'); } catch {}
+      let n = 0;
+      for (const [a, b] of Object.entries(s.mapa)) { const k = body.split(a).length - 1; if (k) { body = body.split(a).join(b); n += k; } }
+      if (Array.isArray(meta.image)) meta.image = meta.image.map((u) => s.mapa[semProxy(u)] || u);
+      if (!n && !Array.isArray(meta.image)) { log(`⚠️ ${esc(p.titulo || p.permlink)}: ${T('linksSumiram')}`, 'amarelo'); continue; }
+      await comCalma(() => kc('requestBroadcast', est.conta, [['comment', {
+        parent_author: atual.parent_author, parent_permlink: atual.parent_permlink, author: est.conta, permlink: p.permlink,
+        title: atual.title, body, json_metadata: JSON.stringify(meta),
+      }]], 'Posting'), st);
+      s.editados[p.permlink] = Date.now(); s.n++; gravar(s);
+      log(`✅ <a target="_blank" rel="noopener" href="https://skatehive.app/post/@${est.conta}/${esc(p.permlink)}">${esc(p.titulo || T('comentario'))}</a> · ${n} ${T('links')}`);
+    } catch (e) {
+      log(`❌ ${esc(p.titulo || p.permlink)}: ${esc(e.message)}`, 'vermelho');
+      if (/recus|cancel|denied|user/i.test(e.message)) break;
+    }
+  }
+  est.rodando = false; $('#pausar').hidden = true; $('#pausar').disabled = false; $('#eta').textContent = '';
+  try { await trava?.release(); } catch {}
+  const resta = plano().length;
+  st(resta ? T('pausado', { n: resta }) : T('pronto'));
+  if (!resta) mostrar('fim'); else { $('#ir').disabled = false; $('#ir').textContent = T('continuar'); }
+  $('#fim-n').textContent = salvo().n || 0;
+}
+
+// ---------- 4. doação ----------
+async function doar(valor) {
+  const moeda = $('#moeda').value;
+  try {
+    await kc('requestTransfer', est.conta, DOAR_PARA, Number(valor).toFixed(3), 'metadata.skatehive.app 🛹', moeda, false);
+    $('#doacao').innerHTML = `<p class="verde">${T('valeu')}</p>`;
+  } catch (e) { aviso(e.message); }
+}
+
+// ---------- telas ----------
+function mostrar(qual) {
+  for (const s of document.querySelectorAll('[data-tela]')) s.hidden = !s.dataset.tela.split(' ').includes(qual) || (s.classList.contains('so-dono') && !est.dono);
+  est.tela = qual;
+}
+function traduzir() {
+  for (const el of document.querySelectorAll('[data-t]')) el.innerHTML = T(el.dataset.t);
+  for (const el of document.querySelectorAll('[data-tp]')) el.placeholder = T(el.dataset.tp);
+  document.documentElement.lang = idioma();
+  $('#lang').textContent = idioma() === 'pt' ? 'EN' : 'PT';
+  if (est.imagens.size) resumo();
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  traduzir();
+  $('#lang').onclick = () => { setIdioma(idioma() === 'pt' ? 'en' : 'pt'); traduzir(); };
+  $('#form').onsubmit = entrar;
+  for (const r of document.querySelectorAll('input[name=modo]')) r.onchange = () => { est.modo = r.value; atualizarPlano(); };
+  for (const r of document.querySelectorAll('input[name=escopo]')) r.onchange = () => { est.escopo = r.value; atualizarPlano(); };
+  $('#ir').onclick = executar;
+  $('#provar').onclick = provar;
+  window.addEventListener('beforeunload', (e) => { if (est.rodando) { e.preventDefault(); e.returnValue = ''; } });
+  document.addEventListener('visibilitychange', async () => { if (est.rodando && document.visibilityState === 'visible') { try { await navigator.wakeLock?.request('screen'); } catch {} } });
+  $('#pausar').onclick = () => { est.parar = true; $('#pausar').disabled = true; };
+  for (const b of document.querySelectorAll('[data-doar]')) b.onclick = () => doar(b.dataset.doar);
+  $('#doar-outro').onclick = () => { const v = parseFloat($('#valor').value); if (v > 0) doar(v); };
+  $('#pular').onclick = () => { $('#doacao').innerHTML = `<p class="mudo">${T('semProblema')}</p>`; };
+  setTimeout(() => { $('#kc').innerHTML = keychainOk() ? `<span class="verde">● Hive Keychain</span>` : `<span class="mudo">○ Hive Keychain — <a href="https://hive-keychain.com" target="_blank" rel="noopener">${T('instalar')}</a></span>`; }, 600);
+  const h = location.hash.match(/^#@([a-z0-9.-]+)/);
+  if (h) { $('#conta').value = h[1]; }
+  mostrar('inicio');
+});

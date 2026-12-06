@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metadata Cleaner · SkateHive</title>
+<meta name="description" content="See which of your Hive photos leak GPS, device and time — and swap them for clean copies. Runs in your browser, signed with Hive Keychain.">
+<meta property="og:title" content="Your photos tell where you skate.">
+<meta property="og:description" content="Scan your Hive posts for GPS in photos and clean them in one go.">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/exifr.full.umd.js"></script>
+<script src="vendor/piexif.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="topo">
+  <a class="marca" href="https://skatehive.app" target="_blank" rel="noopener"><img src="icon.png" alt=""> SKATEHIVE</a>
+  <span id="kc" class="mudo"></span>
+  <button id="lang" class="sec mini-btn">PT</button>
+</header>
+
+<main>
+  <section class="hero" data-tela="inicio scan resultado rodando fim">
+    <p class="selo">METADATA CLEANER</p>
+    <h1 data-t="titulo"></h1>
+    <p class="sub" data-t="sub"></p>
+    <form id="form" class="busca">
+      <span class="arroba">@</span>
+      <input id="conta" autocomplete="off" autocapitalize="off" spellcheck="false" data-tp="contaPh">
+      <button type="submit" data-t="escanear"></button>
+    </form>
+    <p id="aviso" class="vermelho" hidden></p>
+    <p class="mudo pequeno" data-t="privacidade"></p>
+  </section>
+
+  <section data-tela="scan" hidden class="cartao centro">
+    <div class="spinner"></div>
+    <p id="scan-status" class="mono"></p>
+  </section>
+
+  <section data-tela="resultado rodando fim scan" hidden>
+    <div class="numeros">
+      <div><b id="n-posts">0</b><span data-t="posts"></span></div>
+      <div class="vermelho"><b id="n-gps">0</b><span data-t="comGps"></span></div>
+      <div class="amarelo"><b id="n-outro">0</b><span data-t="comOutro"></span></div>
+      <div class="verde"><b id="n-limpa">0</b><span data-t="limpas"></span></div>
+      <div class="mudo"><b id="n-resto">0</b><span data-t="resto"></span></div>
+    </div>
+    <p id="veredito" class="veredito"></p>
+    <div id="prova" class="cartao prova" hidden>
+      <h2 data-t="provaTitulo"></h2>
+      <p data-t="provaTexto"></p>
+      <div class="linha"><button id="provar" data-t="provar"></button></div>
+      <p class="mudo pequeno" data-t="avisarAmigo"></p>
+    </div>
+    <div id="lugares" class="lugares so-dono"></div>
+    <div id="galeria" class="galeria so-dono"></div>
+  </section>
+
+  <section data-tela="resultado" hidden class="cartao so-dono">
+    <h2 data-t="comoTrocar"></h2>
+    <label class="opcao"><input type="radio" name="modo" value="limpar" checked><span data-t="modoLimpar"></span></label>
+    <label class="opcao"><input type="radio" name="modo" value="isca"><span data-t="modoIsca"></span></label>
+    <hr>
+    <label class="opcao"><input type="radio" name="escopo" value="sensivel" checked><span data-t="escopoSens"></span></label>
+    <label class="opcao"><input type="radio" name="escopo" value="tudo"><span data-t="escopoTudo"></span></label>
+    <p id="plano-resumo" class="mono destaque"></p>
+    <p id="sem-keychain" class="amarelo" data-t="semKeychain" hidden></p>
+    <p class="mudo pequeno" data-t="dicaKeychain"></p>
+    <p class="mudo pequeno" data-t="honestidade"></p>
+  </section>
+
+  <section data-tela="resultado rodando" hidden class="acoes so-dono">
+    <button id="ir" data-t="ir" disabled></button>
+    <button id="pausar" class="sec" data-t="pausar" hidden></button>
+  </section>
+
+  <section data-tela="rodando fim" hidden class="cartao">
+    <div class="trilho"><div id="barra"></div></div>
+    <p id="run-status" class="mono"></p>
+    <p id="eta" class="mudo pequeno mono"></p>
+    <p class="mudo pequeno" data-t="naoFeche"></p>
+    <ul id="log" class="log"></ul>
+  </section>
+
+  <section data-tela="fim" hidden class="cartao fim">
+    <h2><span data-t="fimTitulo"></span></h2>
+    <p class="grande verde">✔ <b id="fim-n">0</b></p>
+    <p data-t="fimTexto"></p>
+    <div id="doacao" class="doacao">
+      <h3 data-t="doeTitulo"></h3>
+      <p class="mudo" data-t="doeTexto"></p>
+      <div class="linha">
+        <button class="sec" data-doar="1">1</button>
+        <button class="sec" data-doar="5">5</button>
+        <button class="sec" data-doar="20">20</button>
+        <select id="moeda"><option>HIVE</option><option>HBD</option></select>
+      </div>
+      <div class="linha">
+        <input id="valor" type="number" min="0.001" step="0.001" data-tp="outro">
+        <button id="doar-outro" data-t="doar"></button>
+        <button id="pular" class="link" data-t="pular"></button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="mudo pequeno">
+  <span data-t="feitoPor"></span> · <a href="https://github.com/SkateHive/metadata" target="_blank" rel="noopener" data-t="codigo"></a>
+</footer>
+</body>
+</html>
