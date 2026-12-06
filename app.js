@@ -48,6 +48,15 @@ function semProxy(u) { // https://images.hive.blog/0x0/https://... -> https://..
 
 // ---------- 1. conta ----------
 function keychainOk() { return !!window.hive_keychain; }
+// Hive Keychain e Skate Wallet injetam o mesmo window.hive_keychain, mas podem chegar depois do carregamento.
+const nomeCarteira = () => (window.hive_keychain?.isSkateWallet ? 'Skate Wallet' : 'Hive Keychain');
+const esperarCarteira = (ms = 5000) => new Promise((ok) => { const t0 = Date.now(); const f = () => (keychainOk() || Date.now() - t0 > ms ? ok(keychainOk()) : setTimeout(f, 200)); f(); });
+
+// Cache da leitura das fotos (só neste navegador): a URL de uma foto não muda, então o resultado vale por 30 dias.
+const CACHE_K = 'mdcache:v1', CACHE_MS = 30 * 864e5;
+let cache = {};
+const cacheLer = () => { try { const c = JSON.parse(localStorage.getItem(CACHE_K) || '{}'); for (const k in c) if (Date.now() - c[k].t > CACHE_MS) delete c[k]; return c; } catch { return {}; } };
+const cacheGravar = () => { try { localStorage.setItem(CACHE_K, JSON.stringify(cache)); } catch {} };
 async function entrar(e) {
   e?.preventDefault();
   const conta = $('#conta').value.trim().replace(/^@/, '').toLowerCase();
@@ -100,6 +109,8 @@ async function escanear() {
   }
   const lista = [...est.imagens.values()];
   let feitos = 0;
+  cache = cacheLer();
+  for (const img of lista) { const c = cache[img.url]; if (c) { Object.assign(img, { estado: c.estado, tipo: c.tipo, info: c.info }); feitos++; } }
   const trabalhador = async () => {
     for (let img; (img = lista.find((x) => x.estado === 'fila')); ) {
       img.estado = 'lendo';
@@ -110,12 +121,15 @@ async function escanear() {
         else if (img.tipo === 'heic') { img.info = await ler(b); img.estado = img.info.sensivel ? 'naoEditavel' : 'limpa'; }
         else img.estado = img.tipo === 'video' ? 'video' : 'outro';
       } catch { img.estado = 'erro'; }
+      if (img.estado !== 'erro') cache[img.url] = { estado: img.estado, tipo: img.tipo, info: img.info, t: Date.now() };
       feitos++;
+      if (feitos % 20 === 0) cacheGravar();
       prog(T('lendoFotos', { n: feitos, t: lista.length }));
       if (feitos % 10 === 0) resumo();
     }
   };
   await Promise.all([1, 2, 3, 4].map(trabalhador));
+  cacheGravar();
   resumo();
   mostrar('resultado');
 }
@@ -364,7 +378,7 @@ window.addEventListener('DOMContentLoaded', () => {
   for (const b of document.querySelectorAll('[data-doar]')) b.onclick = () => doar(b.dataset.doar);
   $('#doar-outro').onclick = () => { const v = parseFloat($('#valor').value); if (v > 0) doar(v); };
   $('#pular').onclick = () => { $('#doacao').innerHTML = `<p class="mudo">${T('semProblema')}</p>`; };
-  setTimeout(() => { $('#kc').innerHTML = keychainOk() ? `<span class="verde">● Hive Keychain</span>` : `<span class="mudo">○ Hive Keychain — <a href="https://hive-keychain.com" target="_blank" rel="noopener">${T('instalar')}</a></span>`; }, 600);
+  esperarCarteira().then((ok) => { $('#kc').innerHTML = ok ? `<span class="verde">● ${nomeCarteira()}</span>` : `<span class="mudo">○ Hive Keychain / Skate Wallet — <a href="https://hive-keychain.com" target="_blank" rel="noopener">${T('instalar')}</a></span>`; if (est.posts.length) atualizarPlano(); });
   const h = location.hash.match(/^#@([a-z0-9.-]+)/);
   if (h) { $('#conta').value = h[1]; }
   mostrar('inicio');
