@@ -1,16 +1,17 @@
 import { tipo, ler, reescrever, ehIsca } from './meta.js';
 import { T, idioma, setIdioma } from './i18n.js';
+import { URL_RE, MIDIA, HOST_MIDIA, regras, achar, trocar, termosDe, SO_MARCA } from './texto.js';
 
 const API = ['https://api.hive.blog', 'https://api.deathwing.me', 'https://techcoderx.com', 'https://api.openhive.network'];
 const DOAR_PARA = 'skatehive';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dormir = (ms) => new Promise((o) => setTimeout(o, ms));
-const URL_RE = /https?:\/\/[^\s)"'<>\]]+/g;
-const MIDIA = /\.(jpe?g|png|webp|heic|gif|mp4|mov)(\?|$)/i;
-const HOST_MIDIA = /(images\.(hive|ecency)\.blog|images\.ecency\.com|files\.peakd\.com|ipfs\.skatehive\.app|pinata|\/ipfs\/|i\.ibb\.co|i\.imgur\.com|img\.inleo\.io|steemitimages\.com|b-cdn\.net)/i;
 
-const est = { conta: '', posts: [], imagens: new Map(), parar: false, rodando: false, modo: 'limpar', escopo: 'sensivel', dono: false, fora: new Set(), verTudo: false };
+const est = { conta: '', posts: [], imagens: new Map(), parar: false, rodando: false, modo: 'limpar', dono: false, fora: new Set(), verTudo: false,
+  // Filtros por tipo (caixinhas). Os termos digitados ficam só na memória da aba: nunca vão para localStorage.
+  filtros: { gps: true, serial: true, local: true, autor: true, resto: false, termos: true, contato: true, documento: true, idade: true, aniversario: true },
+  termos: [], subst: '', foraTexto: new Set() };
 const DEV = location.hostname === '127.0.0.1' && /[?&]dev\b/.test(location.search);
 
 // ---------- infra ----------
@@ -63,7 +64,7 @@ async function entrar(e) {
   if (!/^[a-z][a-z0-9.-]{2,15}$/.test(conta)) return aviso(T('contaInvalida'));
   const [a] = await rpc('condenser_api.get_accounts', [[conta]]).catch(() => []);
   if (!a) return aviso(T('contaNaoExiste'));
-  est.conta = conta; est.dono = DEV; est.fora = new Set(); est.verTudo = false;
+  est.conta = conta; est.dono = DEV; est.fora = new Set(); est.foraTexto = new Set(); est.verTudo = false;
   history.replaceState(null, '', '#@' + conta);
   await escanear();
 }
@@ -98,8 +99,8 @@ async function escanear() {
         const meta = post.json_metadata || {};
         const urls = new Set((post.body.match(URL_RE) || []).map((u) => u.replace(/[.,;]+$/, '')).filter((u) => MIDIA.test(u) || HOST_MIDIA.test(u)));
         for (const u of Array.isArray(meta.image) ? meta.image : []) if (typeof u === 'string' && u.startsWith('http')) urls.add(u);
-        if (!urls.size) continue;
-        est.posts.push({ permlink: post.permlink, titulo: post.title || '', criado: post.created, urls: [...urls] });
+        const cifrado = !!meta.encrypted || /^🔒/.test(post.body || '');
+        est.posts.push({ permlink: post.permlink, titulo: post.title || '', criado: post.created, urls: [...urls], body: post.body || '', tags: Array.isArray(meta.tags) ? meta.tags.filter((t) => typeof t === 'string') : [], cifrado });
         for (const u of urls) if (!est.imagens.has(semProxy(u))) est.imagens.set(semProxy(u), { url: semProxy(u), estado: 'fila', posts: 0 });
         for (const u of new Set([...urls].map(semProxy))) est.imagens.get(u).posts++;
       }
@@ -154,13 +155,16 @@ function resumo() {
   $('#n-outro').textContent = c.outro;
   $('#n-limpa').textContent = c.limpa;
   $('#n-resto').textContent = c.video + c.erro + c.naoEditavel;
+  const rs = rsAtivas();
+  $('#n-texto').textContent = est.posts.filter((p) => achadosDe(p, rs).length).length;
   $('#veredito').innerHTML = c.gps
     ? T('vereditoGps', { n: c.gps })
     : c.outro ? T('vereditoOutro', { n: c.outro }) : T('vereditoLimpo');
   if (c.isca) $('#veredito').innerHTML += ' <span class="mudo">' + T('iscasJa', { n: c.isca }) + '</span>';
   $('#prova').hidden = est.dono || !(c.gps + c.outro);
   for (const el of document.querySelectorAll('.so-dono')) el.hidden = !est.dono || (el.dataset.tela && !el.dataset.tela.split(' ').includes(est.tela));
-  if (!est.dono) { $('#galeria').innerHTML = ''; $('#lugares').innerHTML = ''; atualizarPlano(); return; }
+  if (!est.dono) { $('#galeria').innerHTML = ''; $('#lugares').innerHTML = ''; $('#textos').innerHTML = ''; atualizarPlano(); return; }
+  textos();
   lugares();
   const expostas = [...est.imagens.values()].filter((i) => i.estado === 'exposta').sort((a, b) => !!b.info.gps - !!a.info.gps);
   const LIM = est.verTudo ? 1e9 : 48;
@@ -200,6 +204,50 @@ function lugares() {
   $('#lugares').innerHTML = `<h3>${T('lugaresTitulo', { n: grupos.length })}</h3>${grupos[0].n > 2 ? `<p class="amarelo pequeno">${T('lugarQuente', { n: grupos[0].n })}</p>` : ''}<ol>${grupos.slice(0, 6).map(linha).join('')}</ol>`;
 }
 
+// Lista dos posts com dado pessoal no texto. Só para o dono: aqui aparece o trecho em si.
+function textos() {
+  if (!est.dono) { $('#textos').innerHTML = ''; return; }
+  const rs = rsAtivas();
+  const lista = est.posts.map((p) => ({ p, a: achadosDe(p, rs) })).filter((x) => x.a.length);
+  if (!lista.length) { $('#textos').innerHTML = ''; return; }
+  const LIM = est.verTudoTexto ? 1e9 : 40;
+  $('#textos').innerHTML = `<h3>${T('textosTitulo', { n: lista.length })}</h3><ul class="textos">` + lista.slice(0, LIM).map(({ p, a }) => {
+    const marcado = !est.foraTexto.has(p.permlink);
+    const chips = a.slice(0, 8).map((x) => `<span class="chip ${SO_MARCA.has(x.cat) ? '' : 'vermelho'}">${T('cat_' + x.cat)}: ${esc(x.trecho.length > 60 ? x.trecho.slice(0, 57) + '…' : x.trecho)}</span>`).join('') + (a.length > 8 ? `<span class="chip">+${a.length - 8}</span>` : '');
+    return `<li class="${marcado ? '' : 'desmarcada'}"><label><input type="checkbox" data-permlink="${esc(p.permlink)}" ${marcado ? 'checked' : ''}> <a target="_blank" rel="noopener noreferrer" href="https://skatehive.app/post/@${est.conta}/${esc(p.permlink)}">${esc(p.titulo || T('comentario'))}</a></label><div>${chips}</div></li>`;
+  }).join('') + '</ul>' + (lista.length > LIM ? `<button class="sec ver-tudo" id="ver-tudo-texto">${T('verTudo', { n: lista.length })}</button>` : '');
+  for (const cb of document.querySelectorAll('#textos input[type=checkbox]')) cb.onchange = () => { cb.checked ? est.foraTexto.delete(cb.dataset.permlink) : est.foraTexto.add(cb.dataset.permlink); cb.closest('li').classList.toggle('desmarcada', !cb.checked); atualizarPlano(); };
+  const vt = $('#ver-tudo-texto'); if (vt) vt.onclick = () => { est.verTudoTexto = true; textos(); };
+}
+
+// Relatório local: gerado e baixado no navegador, sem passar por servidor.
+function relatorio() {
+  const s = salvo(), c = contagem(), rs = rsAtivas(), L = [];
+  const link = (pl) => `https://skatehive.app/post/@${est.conta}/${pl}`;
+  L.push(`# ${T('relTitulo', { c: est.conta })}`, '', T('relGerado', { d: new Date().toLocaleString() }), '');
+  L.push(`## ${T('relNumeros')}`, `- ${T('posts')}: ${est.posts.length}`, `- ${T('comGps')}: ${c.gps}`, `- ${T('comOutro')}: ${c.outro}`, `- ${T('limpas')}: ${c.limpa}`, `- ${T('comTexto')}: ${est.posts.filter((p) => achadosDe(p, rs).length).length}`, '');
+  L.push(`## ${T('relFotos')}`);
+  for (const p of est.posts) {
+    const fotos = [...new Set(p.urls.map(semProxy))].map((u) => est.imagens.get(u)).filter((i) => i && i.estado === 'exposta');
+    if (!fotos.length) continue;
+    L.push(`- [${p.titulo || T('comentario')}](${link(p.permlink)})`);
+    for (const i of fotos) {
+      const f = i.info, d = [f.gps && `GPS ${f.gps.map((x) => x.toFixed(5)).join(', ')}`, f.serial && T('serial'), f.local && f.local, f.autor && f.autor, f.camera, f.data].filter(Boolean).join(' · ');
+      L.push(`  - ${i.url} — ${d}${s.mapa?.[i.url] ? ` → ${T('relTrocada')} ${s.mapa[i.url]}` : ''}`);
+    }
+  }
+  L.push('', `## ${T('relTexto')}`);
+  for (const p of est.posts) { const a = achadosDe(p, rs); if (a.length) L.push(`- [${p.titulo || T('comentario')}](${link(p.permlink)}): ${a.map((x) => `${T('cat_' + x.cat)} "${x.trecho}"`).join('; ')}`); }
+  L.push('', `## ${T('relFeito')}`);
+  for (const [pl, t] of Object.entries(s.editados || {})) L.push(`- ${new Date(t).toLocaleString()} · ${T(s.cifrados?.[pl] ? 'relCifrado' : 'relFotosTrocadas')} · ${link(pl)}`);
+  for (const [pl, x] of Object.entries(s.textos || {})) L.push(`- ${new Date(x.t).toLocaleString()} · ${T('relTextoTrocado', { n: x.n })} · ${link(pl)}`);
+  L.push('', T('relAviso'));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([L.join('\n')], { type: 'text/markdown' }));
+  a.download = `privacidade-${est.conta}-${new Date().toISOString().slice(0, 10)}.md`;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
 // ---------- 3. plano + execução ----------
 const CHAVE = () => 'mdsh:' + est.conta;
 const salvo = () => { try { return JSON.parse(localStorage.getItem(CHAVE()) || '{}'); } catch { return {}; } };
@@ -212,20 +260,32 @@ const cotaMais = () => { try { localStorage.setItem('cota:' + est.conta, JSON.st
 
 function alvoDaTroca(img, ignorarFora) {
   if (!img || img.estado !== 'exposta' || (!ignorarFora && est.fora.has(img.url))) return false;
-  return est.escopo === 'tudo' || !!(img.info.gps || img.info.serial || img.info.local || img.info.autor);
+  const f = est.filtros, i = img.info;
+  return !!(f.resto || (f.gps && i.gps) || (f.serial && i.serial) || (f.local && i.local) || (f.autor && i.autor));
 }
+// Achados no texto de um post (título, corpo e tags), com os filtros de agora. Post cifrado não conta.
+const rsAtivas = () => regras(est.filtros, est.termos);
+function achadosDe(p, rs = rsAtivas()) {
+  if (p.cifrado || salvo().cifrados?.[p.permlink]) return [];
+  return achar(`${p.titulo}\n${p.body}\n${p.tags.join(' ')}`, rs);
+}
+const editavel = (p) => p.trocas.length || p.achados.some((a) => !SO_MARCA.has(a.cat));
 function plano() {
-  const s = salvo();
+  const s = salvo(), rs = rsAtivas();
   return est.posts
-    .map((p) => ({ ...p, trocas: [...new Set(p.urls.map(semProxy))].filter((u) => alvoDaTroca(est.imagens.get(u))) }))
-    .filter((p) => p.trocas.length && !s.editados?.[p.permlink])
+    .filter((p) => !p.cifrado && !s.cifrados?.[p.permlink])
+    .map((p) => ({ ...p,
+      trocas: s.editados?.[p.permlink] ? [] : [...new Set(p.urls.map(semProxy))].filter((u) => alvoDaTroca(est.imagens.get(u))),
+      achados: est.foraTexto.has(p.permlink) ? [] : achadosDe(p, rs) }))
+    .filter((p) => p.trocas.length || p.achados.length)
     .sort((a, b) => temGps(b) - temGps(a)); // posts com GPS primeiro: se a cota acabar, o pior já foi
 }
 const temGps = (p) => (p.trocas.some((u) => est.imagens.get(u)?.info.gps) ? 1 : 0);
 function atualizarPlano() {
-  const pl = plano(), fotos = new Set(pl.flatMap((p) => p.trocas)).size;
-  $('#plano-resumo').textContent = T('planoResumo', { f: fotos, p: pl.length });
-  $('#ir').disabled = !pl.length || !keychainOk() || !est.dono;
+  const pl = plano(), ed = pl.filter(editavel), fotos = new Set(pl.flatMap((p) => p.trocas)).size;
+  const txt = ed.filter((p) => p.achados.some((a) => !SO_MARCA.has(a.cat))).length, marca = pl.length - ed.length;
+  $('#plano-resumo').textContent = T('planoResumo', { f: fotos, t: txt, p: ed.length }) + (marca ? ' ' + T('soCifrar', { n: marca }) : '');
+  $('#ir').disabled = !ed.length || !keychainOk() || !est.dono || est.rodando;
   $('#ir').textContent = T(salvo().n ? 'continuar' : 'ir');
   $('#sem-keychain').hidden = keychainOk();
   $('#cota').textContent = pl.length ? T('cota', { r: Math.max(0, COTA - cotaUsada().length), c: COTA }) : '';
@@ -253,7 +313,8 @@ async function executar() {
   $('#ir').disabled = true; $('#pausar').hidden = false;
   mostrar('rodando');
   const s = salvo(); s.mapa ||= {}; s.editados ||= {}; s.n ||= 0;
-  const pl = plano();
+  const pl = plano().filter(editavel), rs = rsAtivas();
+  s.textos ||= {};
   const log = (t, cls = '') => { const li = document.createElement('li'); li.className = cls; li.innerHTML = t; $('#log').prepend(li); };
   const st = (t) => ($('#run-status').textContent = t);
   let i = 0;
@@ -276,17 +337,30 @@ async function executar() {
       }
       st(T('editando', { i, t: pl.length }));
       const atual = await comCalma(() => rpc('condenser_api.get_content', [est.conta, p.permlink]), st);
-      let body = atual.body, meta = {}; try { meta = JSON.parse(atual.json_metadata || '{}'); } catch {}
-      let n = 0;
-      for (const [a, b] of Object.entries(s.mapa)) { const k = body.split(a).length - 1; if (k) { body = body.split(a).join(b); n += k; } }
-      if (Array.isArray(meta.image)) meta.image = meta.image.map((u) => s.mapa[semProxy(u)] || u);
-      if (!n && !Array.isArray(meta.image)) { log(`⚠️ ${esc(p.titulo || p.permlink)}: ${T('linksSumiram')}`, 'amarelo'); continue; }
+      let body = atual.body, title = atual.title, meta = {}; try { meta = JSON.parse(atual.json_metadata || '{}'); } catch {}
+      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = {}; } }
+      const antes = JSON.stringify([title, body, meta]);
+      let n = 0, nt = 0;
+      if (p.trocas.length) {
+        for (const [a, b] of Object.entries(s.mapa)) { const k = body.split(a).length - 1; if (k) { body = body.split(a).join(b); n += k; } }
+        if (Array.isArray(meta.image)) meta.image = meta.image.map((u) => s.mapa[semProxy(u)] || u);
+      }
+      // Texto: depois das fotos, para os links novos já estarem no corpo (links de foto nunca são tocados).
+      const tb = trocar(body, rs, est.subst), tt = trocar(title, rs, est.subst);
+      body = tb.texto; title = tt.texto; nt = tb.n + tt.n;
+      if (typeof meta.description === 'string') { const d = trocar(meta.description, rs, est.subst); meta.description = d.texto; nt += d.n; }
+      if (Array.isArray(meta.tags)) { const t0 = meta.tags.length; meta.tags = meta.tags.filter((t) => typeof t !== 'string' || !trocar(t, rs.filter((r) => r.cat === 'termos'), '').n); nt += t0 - meta.tags.length; }
+      if (antes === JSON.stringify([title, body, meta])) { log(`⚠️ ${esc(p.titulo || p.permlink)}: ${T('linksSumiram')}`, 'amarelo'); continue; }
       await comCalma(() => kc('requestBroadcast', est.conta, [['comment', {
         parent_author: atual.parent_author, parent_permlink: atual.parent_permlink, author: est.conta, permlink: p.permlink,
-        title: atual.title, body, json_metadata: JSON.stringify(meta),
+        title, body, json_metadata: JSON.stringify(meta),
       }]], 'Posting'), st);
-      s.editados[p.permlink] = Date.now(); s.n++; gravar(s);
-      log(`✅ <a target="_blank" rel="noopener" href="https://skatehive.app/post/@${est.conta}/${esc(p.permlink)}">${esc(p.titulo || T('comentario'))}</a> · ${n} ${T('links')}`);
+      if (p.trocas.length) s.editados[p.permlink] = Date.now();
+      if (nt) s.textos[p.permlink] = { n: nt, t: Date.now() };
+      s.n++; gravar(s);
+      const orig = est.posts.find((x) => x.permlink === p.permlink);
+      if (orig) Object.assign(orig, { body, titulo: title, tags: Array.isArray(meta.tags) ? meta.tags.filter((t) => typeof t === 'string') : orig.tags });
+      log(`✅ <a target="_blank" rel="noopener" href="https://skatehive.app/post/@${est.conta}/${esc(p.permlink)}">${esc(title || T('comentario'))}</a> · ${T('feitoPost', { f: n, t: nt })}`);
     } catch (e) {
       if (e.message === 'COTA') { log(`⏳ ${esc(T('cotaAcabou', { d: diasAteLiberar() }))}`, 'amarelo'); break; }
       log(`❌ ${esc(p.titulo || p.permlink)}: ${esc(e.message)}`, 'vermelho');
@@ -295,8 +369,9 @@ async function executar() {
   }
   est.rodando = false; $('#pausar').hidden = true; $('#pausar').disabled = false; $('#eta').textContent = '';
   try { await trava?.release(); } catch {}
-  const resta = plano().length;
+  const resta = plano().filter(editavel).length;
   st(resta ? T('pausado', { n: resta }) : T('pronto'));
+  textos();
   if (!resta) mostrar('fim'); else { $('#ir').disabled = false; $('#ir').textContent = T('continuar'); }
   $('#fim-n').textContent = salvo().n || 0;
 }
@@ -328,6 +403,7 @@ async function criptografar() {
         title: atual.parent_author ? '' : 'Private post', body: T('criptoCorpo') + '\n\n' + enc.result, json_metadata: JSON.stringify(novoMeta),
       }]], 'Posting'), st);
       s.editados[p.permlink] = s.cifrados[p.permlink] = Date.now(); s.n++; gravar(s);
+      const orig = est.posts.find((x) => x.permlink === p.permlink); if (orig) orig.cifrado = true;
       log(`🔒 ${esc(p.titulo || T('comentario'))}`);
     } catch (e) {
       log(`❌ ${esc(p.titulo || p.permlink)}: ${esc(e.message)}`, 'vermelho');
@@ -337,6 +413,7 @@ async function criptografar() {
   est.rodando = false; $('#pausar').hidden = true; $('#pausar').disabled = false;
   const resta = plano().length;
   st(resta ? T('pausado', { n: resta }) : T('pronto'));
+  textos();
   if (!resta) mostrar('fim'); else { $('#ir').disabled = false; atualizarPlano(); }
   $('#fim-n').textContent = salvo().n || 0;
 }
@@ -360,7 +437,7 @@ function traduzir() {
   for (const el of document.querySelectorAll('[data-tp]')) el.placeholder = T(el.dataset.tp);
   document.documentElement.lang = idioma();
   $('#lang').textContent = idioma() === 'pt' ? 'EN' : 'PT';
-  if (est.imagens.size) resumo();
+  if (est.posts.length) resumo();
 }
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -368,7 +445,10 @@ window.addEventListener('DOMContentLoaded', () => {
   $('#lang').onclick = () => { setIdioma(idioma() === 'pt' ? 'en' : 'pt'); traduzir(); };
   $('#form').onsubmit = entrar;
   for (const r of document.querySelectorAll('input[name=modo]')) r.onchange = () => { est.modo = r.value; atualizarPlano(); };
-  for (const r of document.querySelectorAll('input[name=escopo]')) r.onchange = () => { est.escopo = r.value; atualizarPlano(); };
+  for (const cb of document.querySelectorAll('input[data-filtro]')) cb.onchange = () => { est.filtros[cb.dataset.filtro] = cb.checked; if (est.imagens.size || est.posts.length) resumo(); };
+  let tm; $('#termos').oninput = () => { clearTimeout(tm); tm = setTimeout(() => { est.termos = termosDe($('#termos').value); if (est.posts.length) resumo(); }, 300); };
+  $('#subst').oninput = () => { est.subst = $('#subst').value; };
+  $('#relatorio').onclick = relatorio;
   $('#ir').onclick = executar;
   $('#cripto').onclick = criptografar;
   $('#provar').onclick = provar;

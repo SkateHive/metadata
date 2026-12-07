@@ -47,6 +47,7 @@
       <div class="amarelo"><b id="n-outro">0</b><span data-t="comOutro"></span></div>
       <div class="verde"><b id="n-limpa">0</b><span data-t="limpas"></span></div>
       <div class="mudo"><b id="n-resto">0</b><span data-t="resto"></span></div>
+      <div class="amarelo"><b id="n-texto">0</b><span data-t="comTexto"></span></div>
     </div>
     <p id="veredito" class="veredito"></p>
     <div id="prova" class="cartao prova" hidden>
@@ -57,6 +58,7 @@
     </div>
     <div id="lugares" class="lugares so-dono"></div>
     <div id="galeria" class="galeria so-dono"></div>
+    <div id="textos" class="so-dono"></div>
   </section>
 
   <section data-tela="resultado" hidden class="cartao so-dono">
@@ -64,8 +66,28 @@
     <label class="opcao"><input type="radio" name="modo" value="limpar" checked><span data-t="modoLimpar"></span></label>
     <label class="opcao"><input type="radio" name="modo" value="isca"><span data-t="modoIsca"></span></label>
     <hr>
-    <label class="opcao"><input type="radio" name="escopo" value="sensivel" checked><span data-t="escopoSens"></span></label>
-    <label class="opcao"><input type="radio" name="escopo" value="tudo"><span data-t="escopoTudo"></span></label>
+    <h3 data-t="filtroTitulo"></h3>
+    <div class="filtros">
+      <fieldset>
+        <legend data-t="filtroFotos"></legend>
+        <label class="opcao"><input type="checkbox" data-filtro="gps" checked><span data-t="fGps"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="serial" checked><span data-t="fSerial"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="local" checked><span data-t="fLocal"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="autor" checked><span data-t="fAutor"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="resto"><span data-t="fResto"></span></label>
+      </fieldset>
+      <fieldset>
+        <legend data-t="filtroTexto"></legend>
+        <label class="opcao"><input type="checkbox" data-filtro="termos" checked><span data-t="fTermos"></span></label>
+        <input id="termos" type="text" class="campo" autocomplete="off" spellcheck="false" data-tp="termosPh">
+        <label class="opcao"><input type="checkbox" data-filtro="contato" checked><span data-t="fContato"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="documento" checked><span data-t="fDocumento"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="idade" checked><span data-t="fIdade"></span></label>
+        <label class="opcao"><input type="checkbox" data-filtro="aniversario" checked><span data-t="fAniversario"></span></label>
+        <label class="pequeno mudo" for="subst" data-t="substLabel"></label>
+        <input id="subst" type="text" class="campo" autocomplete="off" data-tp="substPh">
+      </fieldset>
+    </div>
     <p id="plano-resumo" class="mono destaque"></p>
     <p id="cota" class="mudo pequeno mono"></p>
     <p id="sem-keychain" class="amarelo" data-t="semKeychain" hidden></p>
@@ -77,6 +99,7 @@
     <button id="ir" data-t="ir" disabled></button>
     <button id="pausar" class="sec" data-t="pausar" hidden></button>
     <button id="cripto" class="sec" data-t="cripto" hidden></button>
+    <button id="relatorio" class="sec" data-t="relatorio"></button>
   </section>
   <p id="cripto-dica" class="mudo pequeno so-dono" data-tela="resultado rodando" data-t="criptoDica" hidden></p>
 
